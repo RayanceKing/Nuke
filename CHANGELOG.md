@@ -20,6 +20,13 @@
 
 # Nuke 14
 
+## Nuke 14.0.2
+
+*Unreleased*
+
+- Fix requests for the same URL with a different `ImageRequest/imageID`, headers, HTTP method, or body sharing one download and getting the same image – https://github.com/kean/Nuke/pull/1131
+- Fix `ImageResponse/request` missing the processors of a processed image, or being another request that shared the download – https://github.com/kean/Nuke/pull/1131
+
 ## Nuke 14.0.1
 
 *Dec 17, 2026*
