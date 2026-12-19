@@ -109,37 +109,66 @@ struct TaskFetchOriginalImageKey: Hashable {
 }
 
 /// Uniquely identifies a task of retrieving the original image data.
+///
+/// The task loads the `URLRequest` of the request that started it, and stores
+/// the data under that request's ID, so the requests that join it need both.
 struct TaskFetchOriginalDataKey: Hashable {
     // Declared first, so the synthesized `==` rejects on it before it compares
     // the image IDs.
     private let _hashValue: Int
     private let imageID: String?
-    private let cachePolicy: URLRequest.CachePolicy
-    private let allowsCellularAccess: Bool
+    private let customImageID: String?
     // A request that skips the queue must not join a fetch waiting in it.
     private let skipsDataLoadingQueue: Bool
+    // Compared, but not hashed: hashing a `URLRequest` takes longer than the
+    // rest of the key, and two keys only get to compare it when everything
+    // else is equal.
+    private let urlRequest: LoadedURLRequest
 
     init(_ request: ImageRequest) {
         self.imageID = request.originalImageID
+        self.customImageID = request.customImageID
         self.skipsDataLoadingQueue = request.options.contains(.skipDataLoadingQueue)
-        switch request.resource {
-        case .url, .data, .image:
-            self.cachePolicy = .useProtocolCachePolicy
-            self.allowsCellularAccess = true
-        case let .urlRequest(urlRequest):
-            self.cachePolicy = urlRequest.cachePolicy
-            self.allowsCellularAccess = urlRequest.allowsCellularAccess
+        if case let .urlRequest(urlRequest) = request.resource {
+            self.urlRequest = LoadedURLRequest(value: urlRequest)
+        } else {
+            self.urlRequest = LoadedURLRequest(value: nil)
         }
 
         var hasher = Hasher()
         hasher.combine(imageID)
-        hasher.combine(cachePolicy)
-        hasher.combine(allowsCellularAccess)
+        hasher.combine(customImageID)
         hasher.combine(skipsDataLoadingQueue)
         self._hashValue = hasher.finalize()
     }
 
     func hash(into hasher: inout Hasher) {
         hasher.combine(_hashValue)
+    }
+}
+
+/// The `URLRequest` a data task loads. Two keys only compare it when their
+/// image IDs, and so their URLs, are equal.
+private struct LoadedURLRequest: Equatable {
+    /// `nil` for a `.url` resource, which loads `URLRequest(url:)`, and for
+    /// the resources that don't load a URL.
+    let value: URLRequest?
+
+    static func == (lhs: LoadedURLRequest, rhs: LoadedURLRequest) -> Bool {
+        switch (lhs.value, rhs.value) {
+        case (nil, nil):
+            return true
+        case let (lhs?, rhs?):
+            return isEquivalent(lhs, rhs)
+        case let (request?, nil), let (nil, request?):
+            guard let url = request.url else { return false }
+            return isEquivalent(request, URLRequest(url: url))
+        }
+    }
+
+    /// `URLRequest`'s own `==` covers the URL, the method, the headers, the
+    /// cache policy, and the network access options, but not the body.
+    private static func isEquivalent(_ lhs: URLRequest, _ rhs: URLRequest) -> Bool {
+        lhs == rhs && lhs.httpBody == rhs.httpBody
     }
 }

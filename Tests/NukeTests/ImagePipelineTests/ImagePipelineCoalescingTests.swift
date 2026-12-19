@@ -124,6 +124,121 @@ struct ImagePipelineCoalescingTests {
         #expect(dataLoader.createdTaskCount == 1)
     }
 
+    @Test func requestsWithDifferentImageIDsDontShareWork() async throws {
+        // Given requests for one URL that the app caches under different IDs
+        let imageCache = ImageCache()
+        let pipeline = pipeline.reconfigured { $0.imageCache = imageCache }
+        let requestA = makeRequest(imageID: "a")
+        let requestB = makeRequest(imageID: "b")
+
+        // When
+        let (taskA, taskB) = await withSuspendedDataLoading(for: pipeline, expectedCount: 2) {
+            (pipeline.imageTask(with: requestA), pipeline.imageTask(with: requestB))
+        }
+        _ = try await taskA.response
+        let responseB = try await taskB.response
+
+        // Then each one is loaded and stored under its own ID
+        #expect(dataLoader.createdTaskCount == 2)
+        #expect(responseB.request.imageID == "b")
+        #expect(pipeline.cache[requestA] != nil)
+        #expect(pipeline.cache[requestB] != nil)
+    }
+
+    @Test func memoryCacheHitIsNotHeldByDownloadForAnotherImageID() async throws {
+        // Given B's image is in the memory cache
+        let imageCache = ImageCache()
+        let pipeline = pipeline.reconfigured { $0.imageCache = imageCache }
+        let requestA = makeRequest(imageID: "a")
+        let requestB = makeRequest(imageID: "b")
+        pipeline.cache[requestB] = Test.container
+
+        // When A's download is held, and B is requested
+        let taskA = await startSuspended(for: pipeline, count: 1) {
+            pipeline.imageTask(with: requestA)
+        }
+        let taskB = pipeline.imageTask(with: requestB)
+        let finished = TestExpectation()
+        Task {
+            _ = try? await taskB.response
+            finished.fulfill()
+        }
+        await finished.wait(timeout: .seconds(10))
+
+        // Then B is served from the memory cache without waiting for A
+        dataLoader.isSuspended = false
+        #expect(try await taskB.response.cacheType == .memory)
+        _ = try await taskA.response
+    }
+
+    enum URLRequestDifference: CaseIterable {
+        case headers, method, body, networkAccess
+
+        func apply(to request: inout URLRequest) {
+            switch self {
+            case .headers: request.setValue("Bearer bob", forHTTPHeaderField: "Authorization")
+            case .method: request.httpMethod = "POST"
+            case .body: request.httpBody = Data("bob".utf8)
+            case .networkAccess: request.allowsExpensiveNetworkAccess = false
+            }
+        }
+    }
+
+    @Test(arguments: URLRequestDifference.allCases)
+    func requestsLoadingDifferentURLRequestsDontShareDownload(_ difference: URLRequestDifference) async throws {
+        // Given requests for one URL that differ in what they send
+        let urlRequestA = URLRequest(url: Test.url)
+        let urlRequestB = {
+            var request = urlRequestA
+            difference.apply(to: &request)
+            return request
+        }()
+
+        // When
+        let (taskA, taskB) = await withSuspendedDataLoading(for: pipeline, expectedCount: 2) {
+            (pipeline.imageTask(with: ImageRequest(urlRequest: urlRequestA)),
+             pipeline.imageTask(with: ImageRequest(urlRequest: urlRequestB)))
+        }
+        _ = try await taskA.response
+        _ = try await taskB.response
+
+        // Then each one is loaded with its own request
+        #expect(dataLoader.createdTaskCount == 2)
+    }
+
+    @Test func urlAndEquivalentURLRequestShareOneDownload() async throws {
+        // When one request has a URL and the other a `URLRequest` that loads
+        // the same thing, with a timeout, which doesn't change the response
+        let urlRequest = URLRequest(url: Test.url, timeoutInterval: 5)
+        let (task1, task2) = await withSuspendedDataLoading(for: pipeline, expectedCount: 2) {
+            (pipeline.imageTask(with: ImageRequest(url: Test.url)),
+             pipeline.imageTask(with: ImageRequest(urlRequest: urlRequest)))
+        }
+        _ = try await task1.response
+        _ = try await task2.response
+
+        // Then
+        #expect(dataLoader.createdTaskCount == 1)
+    }
+
+    @Test func coalescedTasksReportTheirOwnRequests() async throws {
+        // Given requests that differ only in what doesn't affect loading
+        let request1 = makeRequest(label: "first")
+        let request2 = makeRequest(label: "second")
+
+        // When
+        let (task1, task2) = await withSuspendedDataLoading(for: pipeline, expectedCount: 2) {
+            (pipeline.imageTask(with: request1), pipeline.imageTask(with: request2))
+        }
+        let response1 = try await task1.response
+        let response2 = try await task2.response
+
+        // Then they share the work, and each response has its task's request
+        #expect(dataLoader.createdTaskCount == 1)
+        #expect(response1.request.label == "first")
+        #expect(response2.request.label == "second")
+    }
+
     @Test func disablingDeduplication() async throws {
         // Given
         let pipeline = ImagePipeline {
@@ -477,5 +592,12 @@ struct ImagePipelineCoalescingTests {
         #expect(errorCount == 2)
         // Only one network request was made (coalesced)
         #expect(dataLoader.createdTaskCount == 1)
+    }
+
+    private func makeRequest(imageID: String? = nil, label: String? = nil) -> ImageRequest {
+        var request = Test.request
+        if let imageID { request.imageID = imageID }
+        request.label = label
+        return request
     }
 }

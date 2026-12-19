@@ -93,6 +93,9 @@ public struct ImageRequest: CustomStringConvertible, Sendable, ExpressibleByStri
     /// By default, returns the absolute URL string for URL-based requests, or
     /// the custom ID for async data requests.
     ///
+    /// Requests share work only if they have the same identifier and load the
+    /// same `URLRequest`, headers included.
+    ///
     /// Set this to override the default identifier, for example, to strip
     /// transient query parameters from the cache key:
     ///
@@ -515,6 +518,10 @@ public struct ImageRequest: CustomStringConvertible, Sendable, ExpressibleByStri
     /// user-supplied ``imageID`` override. Used for data-loading task keys
     /// where the actual URL determines what gets fetched.
     var originalImageID: String? { ref.originalImageID }
+
+    /// The user-supplied ``imageID`` override, or `nil` when the request uses
+    /// the default.
+    var customImageID: String? { ref.customImageID }
 
     /// Returns `true` if both requests share the same storage, which makes them
     /// equal. `false` doesn't mean they are different.
